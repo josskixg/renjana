@@ -1,5 +1,6 @@
 package com.fesu.renjana.core
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -206,6 +207,30 @@ class ApkLoader(private val context: Context) {
         }
     }
 
+
+    /**
+     * A launcher entry is often an <activity-alias> (e.g. info.muge.appshare.launcher0),
+     * not a real class. getLaunchIntentForPackage returns the alias name, and loading it
+     * as a class throws ClassNotFoundException. Resolve it to the target activity class.
+     */
+    private fun resolveActivityAlias(packageName: String, className: String): String {
+        return try {
+            val info = context.packageManager.getActivityInfo(
+                ComponentName(packageName, className), 0
+            )
+            val target = info.targetActivity
+            if (!target.isNullOrBlank()) {
+                val resolved = qualifyActivityName(packageName, target)
+                RenjanaLog.i(TAG, "Resolved activity-alias $className -> $resolved")
+                resolved
+            } else {
+                className
+            }
+        } catch (e: Exception) {
+            className
+        }
+    }
+
     suspend fun getLauncherActivity(apkPath: String, packageName: String? = null): String? = withContext(Dispatchers.IO) {
         RenjanaLog.d(TAG, "Finding launcher activity in: $apkPath (package: $packageName)")
 
@@ -216,7 +241,7 @@ class ApkLoader(private val context: Context) {
                 val className = launchIntent?.component?.className
                 if (!className.isNullOrBlank()) {
                     RenjanaLog.i(TAG, "Found launcher activity via PackageManager: $className")
-                    return@withContext className
+                    return@withContext resolveActivityAlias(packageName, className)
                 }
             } catch (e: Exception) {
                 RenjanaLog.w(TAG, "Failed to get launch intent for $packageName: ${e.message}")
@@ -236,7 +261,7 @@ class ApkLoader(private val context: Context) {
                     val className = launchIntent?.component?.className
                     if (!className.isNullOrBlank()) {
                         RenjanaLog.i(TAG, "Found launcher activity via resolved pkg: $className")
-                        return@withContext className
+                        return@withContext resolveActivityAlias(resolvedPkg, className)
                     }
                 } catch (_: Exception) {}
             }
@@ -283,7 +308,9 @@ class ApkLoader(private val context: Context) {
                 }
                 if (matchesLauncher) {
                     val className = getFieldValue(activity, "className") as? String ?: continue
-                    return qualifyActivityName(parsedPackageName, className)
+                    val target = (getFieldValue(activity, "info") as? android.content.pm.ActivityInfo)
+                        ?.targetActivity
+                    return qualifyActivityName(parsedPackageName, target ?: className)
                 }
             }
 
