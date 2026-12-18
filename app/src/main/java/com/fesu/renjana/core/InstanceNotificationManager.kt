@@ -111,9 +111,13 @@ class InstanceNotificationManager(private val context: Context) {
     fun showInstanceNotification(instance: RunningInstance) {
         val notifId = getNotificationId(instance.instanceId)
 
-        val openIntent = Intent(context, WrapperActivity::class.java).apply {
+        // Route through the same isolated StubActivity launch path as shortcuts.
+        // WrapperActivity is deprecated (zero isolation) and its launcher detection
+        // does not resolve <activity-alias> entries such as AppShare's launcher0.
+        val openIntent = Intent(context, InstanceLaunchActivity::class.java).apply {
             action = ACTION_OPEN_INSTANCE
-            putExtra(WrapperActivity.EXTRA_INSTANCE_ID, instance.instanceId)
+            putExtra(InstanceLaunchActivity.EXTRA_INSTANCE_ID, instance.instanceId)
+            putExtra(InstanceLaunchActivity.EXTRA_PACKAGE_NAME, instance.packageName)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         }
         val openPending = PendingIntent.getActivity(

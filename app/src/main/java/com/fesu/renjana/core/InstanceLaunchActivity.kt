@@ -17,6 +17,7 @@ class InstanceLaunchActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_INSTANCE_ID = "instance_id"
+        const val EXTRA_PACKAGE_NAME = "package_name"
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -26,9 +27,16 @@ class InstanceLaunchActivity : AppCompatActivity() {
             finish()
             return
         }
+        // Notifications know exactly which app is running; shortcuts may not.
+        val packageName = intent.getStringExtra(EXTRA_PACKAGE_NAME)
 
         lifecycleScope.launch {
-            RenjanaApplication.get().instanceLauncher.launchInstance(instanceId)
+            val launcher = RenjanaApplication.get().instanceLauncher
+            if (packageName.isNullOrBlank()) {
+                launcher.launchInstance(instanceId)
+            } else {
+                launcher.launchApp(instanceId, packageName)
+            }
             finish()
         }
     }

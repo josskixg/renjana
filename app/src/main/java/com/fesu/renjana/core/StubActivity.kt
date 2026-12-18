@@ -2,6 +2,7 @@ package com.fesu.renjana.core
 
 import android.app.Activity
 import android.app.Application
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.res.AssetManager
@@ -205,6 +206,13 @@ abstract class StubActivity : Activity() {
             return
         }
 
+        // An explicit guest Intent may name an <activity-alias> (e.g. AppShare's
+        // launcher0), which is not a loadable class. Resolve it to its target
+        // here so every stub launch path is covered, not just the launcher lookup.
+        if (packageName.isNotBlank()) {
+            guestClassName = resolveActivityAlias(packageName, guestClassName)
+        }
+
         try {
             androidx.appcompat.app.AppCompatDelegate.setCompatVectorFromResourcesEnabled(true)
         } catch (_: Throwable) {}
@@ -370,17 +378,48 @@ abstract class StubActivity : Activity() {
 
             reportStateToService(InstanceNotificationManager.ACTION_OPEN_INSTANCE)
 
-            // Invoke directly — do NOT elvis on the result: onCreate returns void
-            // (null), so `?.invoke(...) ?: warn` would warn on every successful call.
-            if (onCreateMethod != null) {
-                onCreateMethod!!.invoke(guestActivity, savedInstanceState)
-            } else {
-                RenjanaLog.w(TAG, "Guest $guestClassName has no onCreate method")
+            // Drive the guest through Activity.performCreate, NOT onCreate directly:
+            // performCreate also dispatches the framework FragmentManager, which is
+            // what runs androidx ReportFragment and moves the guest LifecycleRegistry
+            // out of INITIALIZED. Calling onCreate alone leaves Compose guests
+            // (setContent) stuck un-composed on a black window.
+            if (!invokeGuestPerform("performCreate", savedInstanceState)) {
+                if (onCreateMethod != null) {
+                    onCreateMethod!!.invoke(guestActivity, savedInstanceState)
+                } else {
+                    RenjanaLog.w(TAG, "Guest $guestClassName has no onCreate method")
+                }
             }
+            logGuestWindowState("after performCreate")
 
         } catch (e: Exception) {
             RenjanaLog.e(TAG, "Failed to launch guest $guestClassName: ${e.message}", e)
             finish()
+        }
+    }
+
+    /**
+     * If [className] is an <activity-alias>, return the real Activity class it
+     * points to; otherwise return it unchanged. Aliases are not loadable classes.
+     */
+    private fun resolveActivityAlias(packageName: String, className: String): String {
+        return try {
+            val target = packageManager.getActivityInfo(
+                ComponentName(packageName, className), 0
+            ).targetActivity
+            if (target.isNullOrBlank()) {
+                className
+            } else {
+                val resolved = when {
+                    target.startsWith(".") -> packageName + target
+                    '.' !in target -> "$packageName.$target"
+                    else -> target
+                }
+                RenjanaLog.i(TAG, "Resolved activity-alias $className -> $resolved")
+                resolved
+            }
+        } catch (e: Exception) {
+            className
         }
     }
 
@@ -798,6 +837,57 @@ abstract class StubActivity : Activity() {
         return null
     }
 
+
+    /**
+     * Invoke Activity.performXxx on the guest by reflection. The perform*
+     * entry points are what the framework itself calls: they dispatch the
+     * FragmentManager, AppCompat delegate and lifecycle registry in addition
+     * to the guest's onXxx. Signatures vary by API level, so fill parameters
+     * generically (Bundle = saved state, boolean = false, String = reason).
+     */
+    private fun invokeGuestPerform(name: String, savedInstanceState: Bundle? = null): Boolean {
+        val guest = guestActivity ?: return false
+        val method = Activity::class.java.declaredMethods
+            .filter { it.name == name }
+            .minByOrNull { it.parameterCount } ?: return false
+        return try {
+            method.isAccessible = true
+            val args = arrayOfNulls<Any>(method.parameterCount)
+            for (i in method.parameterTypes.indices) {
+                args[i] = when (method.parameterTypes[i]) {
+                    Bundle::class.java -> savedInstanceState
+                    Boolean::class.javaPrimitiveType -> false
+                    Int::class.javaPrimitiveType -> 0
+                    String::class.java -> "stub"
+                    else -> null
+                }
+            }
+            method.invoke(guest, *args)
+            RenjanaLog.i(TAG, "Guest $name invoked for $guestClassName")
+            true
+        } catch (e: Exception) {
+            val cause = (e as? java.lang.reflect.InvocationTargetException)?.targetException ?: e
+            RenjanaLog.w(TAG, "Guest $name failed: ${cause.message}", cause)
+            false
+        }
+    }
+
+    /** Log decor child count + guest lifecycle state so black-screen reports are diagnosable. */
+    private fun logGuestWindowState(stage: String) {
+        try {
+            val decor = window?.decorView as? android.view.ViewGroup
+            val lifecycleState = try {
+                val getLifecycle = guestActivity?.javaClass?.getMethod("getLifecycle")
+                val lifecycle = getLifecycle?.invoke(guestActivity)
+                lifecycle?.javaClass?.getMethod("getCurrentState")?.invoke(lifecycle)?.toString()
+            } catch (_: Throwable) { null }
+            RenjanaLog.i(
+                TAG,
+                "Guest window $stage: decorChildren=${decor?.childCount}, lifecycle=$lifecycleState"
+            )
+        } catch (_: Throwable) {}
+    }
+
     private fun setGuestIntent(guestIntent: Intent) {
         try {
             val intentField = Activity::class.java.getDeclaredField("mIntent")
@@ -814,9 +904,12 @@ abstract class StubActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
-        try { onStartMethod?.invoke(guestActivity) } catch (e: Exception) {
-            RenjanaLog.w(TAG, "Guest onStart failed: ${e.message}")
+        if (!invokeGuestPerform("performStart")) {
+            try { onStartMethod?.invoke(guestActivity) } catch (e: Exception) {
+                RenjanaLog.w(TAG, "Guest onStart failed: ${e.message}")
+            }
         }
+        logGuestWindowState("after performStart")
     }
 
     override fun onResume() {
@@ -824,35 +917,46 @@ abstract class StubActivity : Activity() {
         // Mark this instance as the currently active one
         ActivityStubManager.onStubResumed(instanceId, getStubIndex())
         reportStateToService(InstanceNotificationManager.ACTION_OPEN_INSTANCE)
-        try { onResumeMethod?.invoke(guestActivity) } catch (e: Exception) {
-            RenjanaLog.w(TAG, "Guest onResume failed: ${e.message}")
+        if (!invokeGuestPerform("performResume")) {
+            try { onResumeMethod?.invoke(guestActivity) } catch (e: Exception) {
+                RenjanaLog.w(TAG, "Guest onResume failed: ${e.message}")
+            }
         }
+        logGuestWindowState("after performResume")
     }
 
     override fun onPause() {
-        try { onPauseMethod?.invoke(guestActivity) } catch (e: Exception) {
-            RenjanaLog.w(TAG, "Guest onPause failed: ${e.message}")
+        if (!invokeGuestPerform("performPause")) {
+            try { onPauseMethod?.invoke(guestActivity) } catch (e: Exception) {
+                RenjanaLog.w(TAG, "Guest onPause failed: ${e.message}")
+            }
         }
         super.onPause()
     }
 
     override fun onStop() {
-        try { onStopMethod?.invoke(guestActivity) } catch (e: Exception) {
-            RenjanaLog.w(TAG, "Guest onStop failed: ${e.message}")
+        if (!invokeGuestPerform("performStop")) {
+            try { onStopMethod?.invoke(guestActivity) } catch (e: Exception) {
+                RenjanaLog.w(TAG, "Guest onStop failed: ${e.message}")
+            }
         }
         super.onStop()
     }
 
     override fun onRestart() {
         super.onRestart()
-        try { onRestartMethod?.invoke(guestActivity) } catch (e: Exception) {
-            RenjanaLog.w(TAG, "Guest onRestart failed: ${e.message}")
+        if (!invokeGuestPerform("performRestart")) {
+            try { onRestartMethod?.invoke(guestActivity) } catch (e: Exception) {
+                RenjanaLog.w(TAG, "Guest onRestart failed: ${e.message}")
+            }
         }
     }
 
     override fun onDestroy() {
-        try { onDestroyMethod?.invoke(guestActivity) } catch (e: Exception) {
-            RenjanaLog.w(TAG, "Guest onDestroy failed: ${e.message}")
+        if (!invokeGuestPerform("performDestroy")) {
+            try { onDestroyMethod?.invoke(guestActivity) } catch (e: Exception) {
+                RenjanaLog.w(TAG, "Guest onDestroy failed: ${e.message}")
+            }
         }
         // Release this stub back to the pool
         ActivityStubManager.onStubReleased(instanceId, getStubIndex(), guestClassName)
