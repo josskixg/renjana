@@ -319,9 +319,12 @@ object CoreHooks {
                     }
 
                     // Filter hook framework packages from the result
-                    if (AntiDetection.isHookFrameworkPackage(packageName) ||
-                        packageName == CONTAINER_PACKAGE
-                    ) {
+                    // NOTE: do NOT hide CONTAINER_PACKAGE here. It is this
+                    // process's own package, and libraries legitimately query
+                    // it via context.getPackageName() — Chromium WebView's
+                    // ApkInfo does exactly that and NPEs (killing the guest)
+                    // when getPackageInfo throws/returns null for it.
+                    if (AntiDetection.isHookFrameworkPackage(packageName)) {
                         // Throw NameNotFoundException to hide container packages
                         param.throwable = PackageManager.NameNotFoundException(packageName)
                     }
@@ -354,9 +357,12 @@ object CoreHooks {
                         }
                     }
 
-                    if (AntiDetection.isHookFrameworkPackage(packageName) ||
-                        packageName == CONTAINER_PACKAGE
-                    ) {
+                    // NOTE: do NOT hide CONTAINER_PACKAGE here. It is this
+                    // process's own package, and libraries legitimately query
+                    // it via context.getPackageName() — Chromium WebView's
+                    // ApkInfo does exactly that and NPEs (killing the guest)
+                    // when getPackageInfo throws/returns null for it.
+                    if (AntiDetection.isHookFrameworkPackage(packageName)) {
                         param.throwable = PackageManager.NameNotFoundException(packageName)
                     }
                 } catch (e: Exception) {
@@ -397,9 +403,12 @@ object CoreHooks {
                         }
                     }
 
-                    if (AntiDetection.isHookFrameworkPackage(packageName) ||
-                        packageName == CONTAINER_PACKAGE
-                    ) {
+                    // NOTE: do NOT hide CONTAINER_PACKAGE here. It is this
+                    // process's own package, and libraries legitimately query
+                    // it via context.getPackageName() — Chromium WebView's
+                    // ApkInfo does exactly that and NPEs (killing the guest)
+                    // when getPackageInfo throws/returns null for it.
+                    if (AntiDetection.isHookFrameworkPackage(packageName)) {
                         param.throwable = PackageManager.NameNotFoundException(packageName)
                     }
                 } catch (e: Exception) {
