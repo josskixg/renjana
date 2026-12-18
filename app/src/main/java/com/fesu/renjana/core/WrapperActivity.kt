@@ -1,6 +1,7 @@
 package com.fesu.renjana.core
 
 import android.app.Activity
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
@@ -88,12 +89,37 @@ class WrapperActivity : Activity() {
             val pm = packageManager
             val launchIntent = pm.getLaunchIntentForPackage(packageName)
             if (launchIntent?.component?.className != null) {
-                return launchIntent.component!!.className
+                return resolveActivityAlias(packageName, launchIntent.component!!.className)
             }
         } catch (e: Exception) {
             RenjanaLog.e(TAG, "Failed to detect launcher activity: ${e.message}")
         }
         return "$packageName.MainActivity"
+    }
+
+    /**
+     * If [className] is an <activity-alias> (e.g. AppShare's launcher0), return
+     * the real Activity class it points to; aliases are not loadable classes.
+     */
+    private fun resolveActivityAlias(packageName: String, className: String): String {
+        return try {
+            val target = packageManager.getActivityInfo(
+                ComponentName(packageName, className), 0
+            ).targetActivity
+            if (target.isNullOrBlank()) {
+                className
+            } else {
+                val resolved = when {
+                    target.startsWith(".") -> packageName + target
+                    '.' !in target -> "$packageName.$target"
+                    else -> target
+                }
+                RenjanaLog.i(TAG, "Resolved activity-alias $className -> $resolved")
+                resolved
+            }
+        } catch (e: Exception) {
+            className
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -117,8 +143,11 @@ class WrapperActivity : Activity() {
         }
 
         // Detect launcher activity from PackageManager
-        guestActivityClassName = intent.getStringExtra(EXTRA_GUEST_ACTIVITY_CLASS)
-            ?: detectLauncherActivity(instance.packageName)
+        guestActivityClassName = resolveActivityAlias(
+            instance.packageName,
+            intent.getStringExtra(EXTRA_GUEST_ACTIVITY_CLASS)
+                ?: detectLauncherActivity(instance.packageName)
+        )
 
         RenjanaLog.i(TAG, "Launching instance=$instanceId pkg=${instance.packageName} activity=$guestActivityClassName")
 
